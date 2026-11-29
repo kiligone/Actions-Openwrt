@@ -35,9 +35,7 @@ sed -i 's,downloads.openwrt.org,mirror.sjtu.edu.cn/openwrt,g' /etc/apk/repositor
 
 ln -sf /sbin/ip /usr/bin/ip
 
-apk flag hold luci-app-firewall
-apk flag hold firewall
-apk flag hold dnsmasq-full
+
 
 # luci cache
 rm -rf /tmp/luci-modulecache/
