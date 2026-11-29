@@ -253,7 +253,7 @@ jobs:
       with:
         target_commitish: ${{ github.event.inputs.branch }}
         prerelease: ${{ steps.var.outputs.prerelease }}
-        tag_name: ${{ steps.var.outputs.release_tag }}
+        tag_name: ${{ steps.var.outputs.release_tag }}${{ env.FILE_DATE }}
         files: ${{ env.FIRMWARE }}/*
 
     - name: Delete workflow runs
