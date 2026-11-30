@@ -155,7 +155,7 @@ cp -rf ../immortalwrt/package/emortal/autosamba package/new/
 
 
 #theme
-git clone -b master --depth 1 --single-branch https://github.com/kiddin9/luci-theme-edge package/new/luci-theme-edge
+#git clone -b master --depth 1 --single-branch https://github.com/kiddin9/luci-theme-edge package/new/luci-theme-edge
 
 # fix include luci.mk
 find package/new/ -type f -name Makefile -exec sed -i 's,../../luci.mk,$(TOPDIR)/feeds/luci/luci.mk,g' {} +
