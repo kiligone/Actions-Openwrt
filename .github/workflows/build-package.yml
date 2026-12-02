@@ -23,7 +23,6 @@ on:
 env:
   TZ: Asia/Shanghai
   SDK_PATH: 'releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
-  CACHE_MIXKEY: 'aarch64_cortex-a53-25.12.6-gcc-14.3.0_musl'
   CONFIG_TARGET_mediatek: y
   CONFIG_TARGET_mediatek_filogic: y
   CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000: y
@@ -142,28 +141,7 @@ jobs:
           } >> .config
           make defconfig
 
-      - name: Cache ccache build artifacts
-        uses: stupidloud/cachewrtbuild@main
-        with:
-          ccache: true
-          toolchain: false
-          skip: false
-          prefix: openwrt-sdk-pkg
-          mixkey: ${{ env.CACHE_MIXKEY }}
 
-      - name: Setup ccache
-        working-directory: ./sdk
-        run: |
-          if command -v ccache >/dev/null 2>&1; then
-            mkdir -p .ccache
-            cat > .ccache/ccache.conf << 'EOF'
-          max_size = 1.5G
-          compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
-          hash_dir = false
-          sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
-          EOF
-            CCACHE_DIR="$PWD/.ccache" ccache -z
-          fi
 
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
