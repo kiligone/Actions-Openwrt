@@ -9,8 +9,8 @@ on:
         default: 'https://github.com/kiddin9/op-packages.git'
       target_ref:
         description: '可选：指定仓库的 Commit SHA / Tag / 分支（留空则使用默认最新分支）'
-        required: false
-        default: ''
+        required: true
+        default: 'main'
       target_packages:
         description: '明确指定要编译的插件包名（空格分隔，不要用中文逗号）'
         required: true
