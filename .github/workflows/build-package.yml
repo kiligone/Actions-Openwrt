@@ -11,6 +11,10 @@ on:
         description: '明确指定要编译的插件包名（空格分隔，不要用中文逗号）'
         required: true
         default: 'luci-app-uugamebooster uugamebooster'
+      publish_release:
+        description: '是否同时发布到当前仓库 GitHub Releases (true/false)'
+        required: false
+        default: 'true'  
 
 env:
   TZ: Asia/Shanghai
@@ -174,17 +178,53 @@ jobs:
       - name: Check space usage
         run: df -hT
 
-      - name: Collect compiled APK/IPK artifacts
+      - name: Collect only requested APK/IPK packages without deleting sdk/bin
         run: |
+          rm -rf output_pkgs
           mkdir -p output_pkgs
+
+          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
+          WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+
           if [ -d sdk/bin ]; then
-            find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -exec cp {} output_pkgs/ \;
+            while IFS= read -r -d '' pkg_file; do
+              fname=$(basename "$pkg_file")
+              matched=0
+              for want in $WANT_DEDUP; do
+                case "$fname" in
+                  "${want}_"*|"${want}-"*|"${want}.apk"|"${want}.ipk")
+                    matched=1
+                    break
+                    ;;
+                esac
+              done
+              if [ "$matched" -eq 1 ]; then
+                echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
+                cp -f "$pkg_file" "output_pkgs/$fname"
+              fi
+            done < <(find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -print0)
           fi
+
+          echo "=== Files in output_pkgs ==="
           ls -lh output_pkgs/
 
-      - name: Upload compiled package artifacts
+      - name: Upload selected package artifacts
         uses: actions/upload-artifact@v4
         with:
           name: redmi-ax6000-selected-packages
           path: output_pkgs/*
           if-no-files-found: error
+
+      - name: Publish selected packages to GitHub Releases
+        if: ${{ github.event.inputs.publish_release == 'true' }}
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ax6000-pkg-${{ github.run_number }}-${{ github.run_id }}
+          name: "AX6000 Packages #${{ github.run_number }} (${{ github.event.inputs.target_packages }})"
+          body: |
+            Target: Redmi AX6000 (`mediatek/filogic`, `aarch64_cortex-a53`)
+            OpenWrt SDK: `25.12.6`
+            Selected Packages: `${{ github.event.inputs.target_packages }}`
+          files: output_pkgs/*
