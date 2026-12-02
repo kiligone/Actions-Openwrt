@@ -52,7 +52,7 @@ jobs:
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
             python3 python3-setuptools rsync unzip zlib1g-dev file wget zstd \
-            libelf-dev aria2 ccache
+            libelf-dev aria2
 
       - name: Prepare disk and check available space
         run: |
@@ -100,7 +100,7 @@ jobs:
             echo "Cloning $url -> $repo_dir"
             git clone --depth 1 "$url" "$repo_dir"
 
-            # 先顺带把可能用到的基础库（如 lib*、wxbase）拷入 sdk/package，避免缺底层库
+            # 先顺带把可能用到的基础库拷入 sdk/package
             find "$repo_dir" -maxdepth 3 -name "Makefile" | while IFS= read -r mf; do
               d=$(dirname "$mf")
               b=$(basename "$d")
@@ -112,7 +112,7 @@ jobs:
               esac
             done
 
-            # 再只复制明确需要的目标包及对应中文包
+            # 再复制明确需要的目标包及对应中文包
             while IFS= read -r mf; do
               pkg_dir=$(dirname "$mf")
               [ "$pkg_dir" = "$repo_dir" ] && continue
@@ -131,17 +131,53 @@ jobs:
             done < <(find "$repo_dir" -name "Makefile" | sort)
           done
 
-      - name: Configure AX6000 target
+      - name: Feeds update and install then prune unwanted packages
         working-directory: ./sdk
         run: |
+          ./scripts/feeds update luci
+          ./scripts/feeds install -a -p luci || true
+
+          # 清理不需要的冗余/冲突目录（可按实际需求补充）
+          rm -rf feeds/luci/applications/* feeds/luci/themes/* 2>/dev/null || true
+
+          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
+          CLEAN_ZH=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
+          KEEP_LIST="$CLEAN_TARGETS $CLEAN_ZH lib* wxbase rapidjson jpcre2 toml11 quickjspp upx"
+          for pkg in $CLEAN_TARGETS; do
+            [ -z "$pkg" ] && continue
+            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
+              KEEP_LIST="$KEEP_LIST luci-i18n-${pkg#luci-app-}-zh-cn"
+            fi
+          done
+
+          # 清理 sdk/package 下不在保留清单中的非官方内置目录
+          for sub in package/*; do
+            [ -e "$sub" ] || continue
+            b=$(basename "$sub")
+            case "$b" in
+              kernel|base-files|busybox|dnsmasq|dropbear|firewall*|fstools|libc|libgcc|mtd|netifd|opkg|procd|uci|uclient-fetch|urandom-seed|urngd|wpad*|wireless-regdb|luci-base|luci-mod-*)
+                continue
+                ;;
+            esac
+            keep=0
+            for k in $KEEP_LIST; do
+              # 支持通配符匹配（如 lib*）
+              case "$b" in
+                $k) keep=1; break ;;
+              esac
+            done
+            if [ "$keep" -eq 0 ]; then
+              echo "Pruning unwanted package dir: $sub"
+              rm -rf "$sub"
+            fi
+          done
+
           {
             echo "CONFIG_TARGET_mediatek=y"
             echo "CONFIG_TARGET_mediatek_filogic=y"
             echo "CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000=y"
           } >> .config
           make defconfig
-
-
 
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
@@ -190,11 +226,6 @@ jobs:
               echo "::notice::Target $zh_target not found in SDK, skipping."
             fi
           done
-
-          if command -v ccache >/dev/null 2>&1 && [ -d .ccache ]; then
-            echo "=== ccache statistics ==="
-            CCACHE_DIR="$PWD/.ccache" ccache -s || true
-          fi
 
       - name: Check space usage
         run: df -hT
