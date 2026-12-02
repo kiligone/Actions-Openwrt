@@ -1,0 +1,122 @@
+name: Build Selected AX6000 SDK Packages from Multi-Repo
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_urls:
+        description: '插件项目 Git 地址（支持多个，用空格或换行分隔）'
+        required: true
+        default: 'https://github.com/kiddin9/op-packages.git'
+      target_packages:
+        description: '明确指定要编译的插件包名（多个用空格分隔，只编译这里填的包，不会全量编译仓库）'
+        required: true
+        default: 'luci-app-store'
+      common_zh_cn:
+        description: '一并编译的常用中文语言包（空格分隔，可留空）'
+        required: false
+        default: 'luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn'
+      auto_plugin_zh_cn:
+        description: '是否为输入的 luci-app-* 自动附带对应的 -zh-cn 语言包 (true/false)'
+        required: false
+        default: 'true'
+
+env:
+  TZ: Asia/Shanghai
+  # 固定 Redmi AX6000 (mediatek/filogic) 25.12.6 SDK 下载地址
+  SDK_URL: 'https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
+  CONFIG_TARGET_mediatek: y
+  CONFIG_TARGET_mediatek_filogic: y
+  CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000: y
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies (Ubuntu 24.04)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools rsync unzip zlib1g-dev file wget zstd libelf-dev
+
+      - name: Download and extract fixed SDK
+        run: |
+          wget -q "$SDK_URL" -O sdk.tar.archive
+          mkdir -p sdk
+          tar -xf sdk.tar.archive -C sdk --strip-components=1
+          rm -f sdk.tar.archive
+
+      - name: Prepare SDK feeds and AX6000 default config
+        working-directory: ./sdk
+        run: |
+          # 如需在 SDK 阶段执行仓库脚本，可按需取消注释
+          # [ -f "$GITHUB_WORKSPACE/diy-part1.sh" ] && bash "$GITHUB_WORKSPACE/diy-part1.sh"
+
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          # [ -f "$GITHUB_WORKSPACE/diy-part2.sh" ] && bash "$GITHUB_WORKSPACE/diy-part2.sh"
+
+          {
+            echo "CONFIG_TARGET_mediatek=y"
+            echo "CONFIG_TARGET_mediatek_filogic=y"
+            echo "CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000=y"
+          } >> .config
+          make defconfig
+
+      - name: Clone multi-plugin repositories
+        working-directory: ./sdk
+        run: |
+          mkdir -p package/custom_repos
+          idx=0
+          for url in ${{ github.event.inputs.repo_urls }}; do
+            [ -z "$url" ] && continue
+            idx=$((idx + 1))
+            target_dir="package/custom_repos/repo_${idx}"
+            echo "Cloning $url -> $target_dir"
+            git clone --depth 1 "$url" "$target_dir"
+          done
+
+      - name: Build exact target list and zh-cn translations
+        working-directory: ./sdk
+        run: |
+          RAW_LIST="${{ github.event.inputs.target_packages }} ${{ github.event.inputs.common_zh_cn }}"
+          FINAL_TARGETS=""
+
+          for pkg in $RAW_LIST; do
+            [ -z "$pkg" ] && continue
+            FINAL_TARGETS="$FINAL_TARGETS $pkg"
+            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
+              FINAL_TARGETS="$FINAL_TARGETS luci-i18n-${pkg#luci-app-}-zh-cn"
+            fi
+          done
+
+          DEDUP_TARGETS=$(echo "$FINAL_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+          echo "Only building explicitly selected targets:"
+          echo "$DEDUP_TARGETS"
+
+          for target in $DEDUP_TARGETS; do
+            echo "========== Compiling $target =========="
+            if make "package/$target/compile" V=s -j"$(nproc)"; then
+              echo "Compiled: $target"
+            else
+              echo "::warning::Skip or failed compiling $target (verify package name or whether -zh-cn exists)"
+            fi
+          done
+
+      - name: Collect compiled APK/IPK artifacts
+        run: |
+          mkdir -p output_pkgs
+          find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -exec cp {} output_pkgs/ \;
+          ls -lh output_pkgs/
+
+      - name: Upload compiled package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: redmi-ax6000-selected-packages
+          path: output_pkgs/*
+          if-no-files-found: error
