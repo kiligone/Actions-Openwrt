@@ -79,39 +79,56 @@ jobs:
 
       - name: Clone plugin repos to staging dir and copy needed packages to sdk/package
         run: |
+          set -e
           mkdir -p pkg_staging sdk/package
 
           CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          CLEAN_URLS=$(printf '%s' "${{ github.event.inputs.repo_urls }}" | tr '，,' '  ')
-          TARGET_REF=${{ github.event.inputs.target_ref }}
+          CLEAN_URLS=$(printf '%s' "${{ github.event.inputs.plugin_repos }}" | tr '，,' '  ')
+          TARGET_REF="${{ github.event.inputs.target_ref }}"
           WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+
+          if [ -z "$WANT_DEDUP" ]; then
+            echo "Error: target_packages is empty"
+            exit 1
+          fi
+
+          copy_pkg_dir() {
+            local src_dir="$1"
+            local pkg_name="$2"
+            [ -d "$src_dir" ] && [ -f "$src_dir/Makefile" ] || return 1
+            [ -n "$pkg_name" ] || pkg_name=$(basename "$src_dir")
+            local dest_dir="sdk/package/$pkg_name"
+            echo "Copying $src_dir -> $dest_dir"
+            rm -rf "$dest_dir"
+            mkdir -p "$dest_dir"
+            tar -C "$src_dir" --exclude='.git' --exclude='.github' -cf - . | tar -C "$dest_dir" -xf -
+          }
 
           idx=0
           for url in $CLEAN_URLS; do
-            [ -z "$url" ] && continue
             idx=$((idx + 1))
             repo_dir="pkg_staging/repo_${idx}"
-            echo "Cloning $url -> $repo_dir"
-            if [ -n $TARGET_REF ]; then
-              git clone --depth 1 --branch $TARGET_REF --single-branch "$url" "$repo_dir"
-              #git -C "$repo_dir" fetch --all --tags --prune
-              #git -C "$repo_dir" checkout "$TARGET_REF"
-              #echo "Checked out $TARGET_REF at commit: $(git -C "$repo_dir" rev-parse --short HEAD)"
-              #grep -E "PKG_VERSION|PKG_RELEASE|LUCI_VERSION" "$repo_dir/luci-app-openclash/Makefile" || true
+            if [ -n "$TARGET_REF" ]; then
+              git clone --depth=1 --branch "$TARGET_REF" "$url" "$repo_dir" 2>/dev/null || {
+                git clone --depth=1 "$url" "$repo_dir"
+                (cd "$repo_dir" && git checkout "$TARGET_REF")
+              }
             else
-              git clone --depth 1 "$url" "$repo_dir"
+              git clone --depth=1 "$url" "$repo_dir"
             fi
 
-            # 复制目标包及可能用到的基础库到 sdk/package/
+            matched_any=0
+
+            # 1. 多插件仓库场景：扫描子目录中的 Makefile，匹配白名单或 target_packages
             while IFS= read -r mf; do
               pkg_dir=$(dirname "$mf")
-              [ "$pkg_dir" = "$repo_dir" ] && continue
+              [ "$pkg_dir" != "$repo_dir" ] || continue
               dir_base=$(basename "$pkg_dir")
-              pkg_title=$(sed -n 's/^PKG_NAME:=//p' "$mf" | head -n 1 | tr -d '[:space:]')
+              pkg_title=$(sed -nE 's/^PKG_NAME[:?]?=[[:space:]]*([^[:space:]]+).*/\1/p' "$mf" | head -n1)
 
               is_needed=0
               case "$dir_base" in
-                lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx)
+                lib*|wxbase|rapidjson|jpcre2|tom111|quickjspp|upx)
                   is_needed=1
                   ;;
               esac
@@ -126,14 +143,68 @@ jobs:
               fi
 
               if [ "$is_needed" -eq 1 ]; then
-                dest_dir="sdk/package/$dir_base"
-                echo "Copying $pkg_dir -> $dest_dir"
-                rm -rf "$dest_dir"
-                cp -r "$pkg_dir" "$dest_dir"
+                target_name="${pkg_title:-$dir_base}"
+                for want in $WANT_DEDUP; do
+                  if [ "$dir_base" = "$want" ] || [ "$pkg_title" = "$want" ]; then
+                    target_name="$want"
+                    break
+                  fi
+                done
+                copy_pkg_dir "$pkg_dir" "$target_name"
+                matched_any=1
               fi
-            done < <(find "$repo_dir" -name "Makefile" | sort)
+            done < <(find "$repo_dir" -mindepth 2 -name "Makefile" | sort)
+
+            # 2. 单插件仓库场景：仓库根目录直接包含 Makefile，或未匹配到子包时按单插件仓库兜底拷贝
+            if [ -f "$repo_dir/Makefile" ] || [ "$matched_any" -eq 0 ]; then
+              root_pkg_name=$(sed -nE 's/^PKG_NAME[:?]?=[[:space:]]*([^[:space:]]+).*/\1/p' "$repo_dir/Makefile" 2>/dev/null | head -n1)
+              first_want=$(echo "$WANT_DEDUP" | head -n1)
+              fallback_name="${root_pkg_name:-$first_want}"
+              if [ -f "$repo_dir/Makefile" ]; then
+                copy_pkg_dir "$repo_dir" "${first_want:-$fallback_name}"
+              else
+                for want in $WANT_DEDUP; do
+                  found_mf=$(find "$repo_dir" -iname "Makefile" -exec grep -lE "PKG_NAME[:?]?=[[:space:]]*$want([[:space:]]|\$)" {} + 2>/dev/null | head -n1)
+                  if [ -n "$found_mf" ]; then
+                    copy_pkg_dir "$(dirname "$found_mf")" "$want"
+                  fi
+                done
+              fi
+            fi
           done
 
+          # 校验目标包是否均已拷贝到位
+          for want in $WANT_DEDUP; do
+            if [ ! -d "sdk/package/$want" ]; then
+              echo "Error: Target package '$want' was not found or copied to sdk/package/$want!"
+              exit 1
+            fi
+          done
+
+          # 通用版本号清洗（兼容 apk），同时尽量固化原始版本供代码/脚本读取
+          for want in $WANT_DEDUP; do
+            pkg_root="sdk/package/$want"
+            [ -d "$pkg_root" ] || continue
+            for mf in "$pkg_root/Makefile" $(find "$pkg_root" -maxdepth 3 -name "Makefile" 2>/dev/null); do
+              [ -f "$mf" ] || continue
+              raw_ver=$(sed -nE 's/^PKG_VERSION[:?]?=[[:space:]]*([^[:space:]]+).*/\1/p' "$mf" | head -n1)
+              [ -n "$raw_ver" ] || continue
+
+              apk_ver=$(printf '%s' "$raw_ver" \
+                | sed -E 's/-(rbeta|beta|alpha|rc)[0-9A-Za-z._-]*//g' \
+                | sed -E ':a; s/([.=])0+([0-9]+)/\1\2/g; ta')
+
+              if [ -n "$apk_ver" ] && [ "$apk_ver" != "$raw_ver" ]; then
+                pkg_dir=$(dirname "$mf")
+                printf '%s\n' "$raw_ver" > "$pkg_dir/.orig_pkg_version"
+                find "$pkg_dir" -type f ! -name "Makefile" \
+                  \( -name "*.sh" -o -name "*.lua" -o -name "*.js" -o -name "*.ts" -o -name "*.py" -o -name "*.htm*" -o -name "*.json" \) \
+                  -exec sed -i -E "s/\\\$\\{?PKG_VERSION\\}?/$raw_ver/g" {} +
+                sed -i -E "s/^(PKG_VERSION[:?]?=[[:space:]]*)[^[:space:]]+/\1$apk_ver/" "$mf"
+                echo "Normalized [$want] PKG_VERSION: '$raw_ver' -> '$apk_ver'"
+              fi
+            done
+          done
       - name: Prepare luci feed, po2lmo, luci_mk.patch and AX6000 config
         working-directory: ./sdk
         run: |
