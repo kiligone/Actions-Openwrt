@@ -8,21 +8,20 @@ on:
         required: true
         default: 'https://github.com/kiddin9/op-packages.git'
       target_packages:
-        description: '明确指定要编译的插件包名（多个用空格分隔，只编译这里填的包，不会全量编译仓库）'
+        description: '明确指定要编译的插件包名（多个用空格分隔，只复制并编译这里填的包）'
         required: true
         default: 'luci-app-store'
       common_zh_cn:
-        description: '一并编译的常用中文语言包（空格分隔，可留空）'
+        description: '额外附带的中文语言包（空格分隔，可留空；不存在的会自动跳过）'
         required: false
-        default: 'luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn'
+        default: ''
       auto_plugin_zh_cn:
         description: '是否为输入的 luci-app-* 自动附带对应的 -zh-cn 语言包 (true/false)'
         required: false
-        default: 'true'
+        default: 'false'
 
 env:
   TZ: Asia/Shanghai
-  # 固定 Redmi AX6000 (mediatek/filogic) 25.12.6 SDK 下载地址
   SDK_URL: 'https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
   CONFIG_TARGET_mediatek: y
   CONFIG_TARGET_mediatek_filogic: y
@@ -50,16 +49,56 @@ jobs:
           tar -xf sdk.tar.archive -C sdk --strip-components=1
           rm -f sdk.tar.archive
 
+      - name: Clone plugin repos outside SDK and copy needed packages to sdk/package
+        run: |
+          mkdir -p tmp_repos sdk/package
+
+          # 收集需要复制进 sdk/package 的目标包名
+          WANT_NAMES="${{ github.event.inputs.target_packages }} ${{ github.event.inputs.common_zh_cn }}"
+          for pkg in ${{ github.event.inputs.target_packages }}; do
+            [ -z "$pkg" ] && continue
+            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
+              WANT_NAMES="$WANT_NAMES luci-i18n-${pkg#luci-app-}-zh-cn"
+            fi
+          done
+          WANT_DEDUP=$(echo "$WANT_NAMES" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+
+          idx=0
+          for url in ${{ github.event.inputs.repo_urls }}; do
+            [ -z "$url" ] && continue
+            idx=$((idx + 1))
+            repo_dir="tmp_repos/repo_${idx}"
+            echo "Cloning $url -> $repo_dir"
+            git clone --depth 1 "$url" "$repo_dir"
+
+            while IFS= read -r mf; do
+              pkg_dir=$(dirname "$mf")
+              [ "$pkg_dir" = "$repo_dir" ] && continue
+              dir_base=$(basename "$pkg_dir")
+              pkg_title=$(sed -n 's/^PKG_NAME:=//p' "$mf" | head -n 1 | tr -d '[:space:]')
+
+              for want in $WANT_DEDUP; do
+                if [ "$dir_base" = "$want" ] || [ "$pkg_title" = "$want" ]; then
+                  dest_dir="sdk/package/$dir_base"
+                  echo "Copying $pkg_dir -> $dest_dir"
+                  rm -rf "$dest_dir"
+                  cp -r "$pkg_dir" "$dest_dir"
+                  break
+                fi
+              done
+            done < <(find "$repo_dir" -name "Makefile" | sort)
+          done
+
+          echo "Copied packages in sdk/package:"
+          for want in $WANT_DEDUP; do
+            ls -ld "sdk/package/$want" 2>/dev/null || true
+          done
+
       - name: Prepare SDK feeds and AX6000 default config
         working-directory: ./sdk
         run: |
-          # 如需在 SDK 阶段执行仓库脚本，可按需取消注释
-          # [ -f "$GITHUB_WORKSPACE/diy-part1.sh" ] && bash "$GITHUB_WORKSPACE/diy-part1.sh"
-
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-          # [ -f "$GITHUB_WORKSPACE/diy-part2.sh" ] && bash "$GITHUB_WORKSPACE/diy-part2.sh"
 
           {
             echo "CONFIG_TARGET_mediatek=y"
@@ -68,50 +107,44 @@ jobs:
           } >> .config
           make defconfig
 
-      - name: Clone multi-plugin repositories
+      - name: Build selected target packages and zh-cn translations
         working-directory: ./sdk
         run: |
-          mkdir -p package/custom_repos
-          idx=0
-          for url in ${{ github.event.inputs.repo_urls }}; do
-            [ -z "$url" ] && continue
-            idx=$((idx + 1))
-            target_dir="package/custom_repos/repo_${idx}"
-            echo "Cloning $url -> $target_dir"
-            git clone --depth 1 "$url" "$target_dir"
-          done
+          MAIN_PKGS="${{ github.event.inputs.target_packages }}"
+          OPT_ZH_PKGS="${{ github.event.inputs.common_zh_cn }}"
 
-      - name: Build exact target list and zh-cn translations
-        working-directory: ./sdk
-        run: |
-          RAW_LIST="${{ github.event.inputs.target_packages }} ${{ github.event.inputs.common_zh_cn }}"
-          FINAL_TARGETS=""
-
-          for pkg in $RAW_LIST; do
+          for pkg in $MAIN_PKGS; do
             [ -z "$pkg" ] && continue
-            FINAL_TARGETS="$FINAL_TARGETS $pkg"
             if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
-              FINAL_TARGETS="$FINAL_TARGETS luci-i18n-${pkg#luci-app-}-zh-cn"
+              OPT_ZH_PKGS="$OPT_ZH_PKGS luci-i18n-${pkg#luci-app-}-zh-cn"
             fi
           done
 
-          DEDUP_TARGETS=$(echo "$FINAL_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
-          echo "Only building explicitly selected targets:"
-          echo "$DEDUP_TARGETS"
+          MAIN_DEDUP=$(echo "$MAIN_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+          OPT_DEDUP=$(echo "$OPT_ZH_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
-          for target in $DEDUP_TARGETS; do
-            echo "========== Compiling $target =========="
-            if make "package/$target/compile" V=s -j"$(nproc)"; then
-              echo "Compiled: $target"
+          echo "========== Compiling required packages =========="
+          for target in $MAIN_DEDUP; do
+            echo "--- Compiling required target: $target ---"
+            make "package/$target/compile" V=s -j"$(nproc)"
+          done
+
+          echo "========== Compiling optional zh-cn packages =========="
+          for zh_target in $OPT_DEDUP; do
+            if make -n "package/$zh_target/compile" >/dev/null 2>&1; then
+              echo "--- Compiling zh-cn target: $zh_target ---"
+              make "package/$zh_target/compile" V=s -j"$(nproc)" || echo "::warning::Failed compiling $zh_target"
             else
-              echo "::warning::Skip or failed compiling $target (verify package name or whether -zh-cn exists)"
+              echo "::notice::Target $zh_target does not exist in this SDK/feed, skipping."
             fi
           done
 
       - name: Collect compiled APK/IPK artifacts
         run: |
           mkdir -p output_pkgs
-          find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -exec cp {} output_pkgs/ \;
+          if [ -d sdk/bin ]; then
+            find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -exec cp {} output_pkgs/ \;
+          fi
           ls -lh output_pkgs/
 
       - name: Upload compiled package artifacts
