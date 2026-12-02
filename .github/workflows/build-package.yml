@@ -96,7 +96,7 @@ jobs:
               echo "$TARGET_REF"
               git clone "$url" "$repo_dir"
               cd "$repo_dir"
-              git check out $TARGET_REF
+              git checkout $TARGET_REF
               #git -C "$repo_dir" fetch --all --tags --prune
               #git -C "$repo_dir" checkout "$TARGET_REF"
               #echo "Checked out $TARGET_REF at commit: $(git -C "$repo_dir" rev-parse --short HEAD)"
