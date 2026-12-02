@@ -93,10 +93,12 @@ jobs:
             echo "Cloning $url -> $repo_dir"
             if [ -n "$TARGET_REF" ]; then
               git clone "$url" "$repo_dir"
-              git -C "$repo_dir" fetch --all --tags --prune
-              git -C "$repo_dir" checkout "$TARGET_REF"
-              echo "Checked out $TARGET_REF at commit: $(git -C "$repo_dir" rev-parse --short HEAD)"
-              grep -E "PKG_VERSION|PKG_RELEASE|LUCI_VERSION" "$repo_dir/luci-app-openclash/Makefile" || true
+              cd "$repo_dir"
+              git check out "$TARGET_REF"
+              #git -C "$repo_dir" fetch --all --tags --prune
+              #git -C "$repo_dir" checkout "$TARGET_REF"
+              #echo "Checked out $TARGET_REF at commit: $(git -C "$repo_dir" rev-parse --short HEAD)"
+              #grep -E "PKG_VERSION|PKG_RELEASE|LUCI_VERSION" "$repo_dir/luci-app-openclash/Makefile" || true
             else
               git clone --depth 1 "$url" "$repo_dir"
             fi
