@@ -91,7 +91,7 @@ jobs:
             idx=$((idx + 1))
             repo_dir="pkg_staging/repo_${idx}"
             echo "Cloning $url -> $repo_dir"
-            if [ -n "$TARGET_REF" ]; then
+            if [ -n "${{ github.event.inputs.target_ref }}" ]; then
               echo "$TARGET_REF"
               git clone "$url" "$repo_dir"
               cd "$repo_dir"
