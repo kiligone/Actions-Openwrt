@@ -22,7 +22,8 @@ on:
 
 env:
   TZ: Asia/Shanghai
-  SDK_URL: 'https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
+  SDK_PATH: 'releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
+  CACHE_MIXKEY: 'aarch64_cortex-a53-25.12.6-gcc-14.3.0_musl'
   CONFIG_TARGET_mediatek: y
   CONFIG_TARGET_mediatek_filogic: y
   CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000: y
@@ -35,23 +36,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free disk space
+        uses: coder-xiaomo/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
       - name: Install build dependencies (Ubuntu 24.04)
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
             gcc-multilib g++-multilib gettext git libncurses-dev libssl-dev \
-            python3 python3-setuptools rsync unzip zlib1g-dev file wget zstd libelf-dev
+            python3 python3-setuptools rsync unzip zlib1g-dev file wget zstd \
+            libelf-dev aria2 ccache
 
-      - name: Download and extract fixed SDK
+      - name: Prepare disk and check available space
         run: |
-          wget -q "$SDK_URL" -O sdk.tar.archive
-          mkdir -p sdk
-          tar -xf sdk.tar.archive -C sdk --strip-components=1
-          rm -f sdk.tar.archive
+          sudo mkdir -p -m 777 sdk /mnt/openwrt/staging_dir /mnt/openwrt/build_dir /mnt/openwrt/bin /mnt/openwrt/dl
+          df -hT
 
-      - name: Clone plugin repos outside SDK and copy needed packages to sdk/package
+      - name: Download SDK with mirror fallback and extract
         run: |
-          mkdir -p tmp_repos sdk/package
+          PRIMARY_URL="https://downloads.openwrt.org/$SDK_PATH"
+          MIRROR_URL="https://mirror-03.infra.openwrt.org/$SDK_PATH"
+          MIRROR_URL2="https://mirror.accum.se/mirror/openwrt.org/$SDK_PATH"
+
+          for i in {1..5}; do
+            aria2c -c -s 6 -x 6 -k 1M --timeout=15 --connect-timeout=10 --max-tries=5 --retry-wait=3 \
+              -o sdk.tar.zst "$PRIMARY_URL" "$MIRROR_URL" "$MIRROR_URL2" && break
+            echo "Download interrupted, retrying ($i/5) in 3s..."
+            sleep 3
+          done
+
+          tar -xf sdk.tar.zst -C sdk --strip-components=1
+          rm -f sdk.tar.zst
+
+      - name: Clone plugin repos to staging dir and copy needed packages to sdk/package
+        run: |
+          mkdir -p pkg_staging sdk/package
 
           CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
           CLEAN_ZH=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
@@ -70,10 +97,23 @@ jobs:
           for url in $CLEAN_URLS; do
             [ -z "$url" ] && continue
             idx=$((idx + 1))
-            repo_dir="tmp_repos/repo_${idx}"
+            repo_dir="pkg_staging/repo_${idx}"
             echo "Cloning $url -> $repo_dir"
             git clone --depth 1 "$url" "$repo_dir"
 
+            # 先顺带把可能用到的基础库（如 lib*、wxbase）拷入 sdk/package，避免缺底层库
+            find "$repo_dir" -maxdepth 3 -name "Makefile" | while IFS= read -r mf; do
+              d=$(dirname "$mf")
+              b=$(basename "$d")
+              case "$b" in
+                lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx)
+                  rm -rf "sdk/package/$b"
+                  cp -r "$d" "sdk/package/$b"
+                  ;;
+              esac
+            done
+
+            # 再只复制明确需要的目标包及对应中文包
             while IFS= read -r mf; do
               pkg_dir=$(dirname "$mf")
               [ "$pkg_dir" = "$repo_dir" ] && continue
@@ -92,7 +132,7 @@ jobs:
             done < <(find "$repo_dir" -name "Makefile" | sort)
           done
 
-      - name: Configure AX6000 target without feeds install -a
+      - name: Configure AX6000 target
         working-directory: ./sdk
         run: |
           {
@@ -102,7 +142,30 @@ jobs:
           } >> .config
           make defconfig
 
-      - name: Build selected target packages and zh-cn translations
+      - name: Cache ccache build artifacts
+        uses: stupidloud/cachewrtbuild@main
+        with:
+          ccache: true
+          toolchain: false
+          skip: false
+          prefix: openwrt-sdk-pkg
+          mixkey: ${{ env.CACHE_MIXKEY }}
+
+      - name: Setup ccache
+        working-directory: ./sdk
+        run: |
+          if command -v ccache >/dev/null 2>&1; then
+            mkdir -p .ccache
+            cat > .ccache/ccache.conf << 'EOF'
+          max_size = 1.5G
+          compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
+          hash_dir = false
+          sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
+          EOF
+            CCACHE_DIR="$PWD/.ccache" ccache -z
+          fi
+
+      - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
         run: |
           MAIN_PKGS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
@@ -118,21 +181,45 @@ jobs:
           MAIN_DEDUP=$(echo "$MAIN_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
           OPT_DEDUP=$(echo "$OPT_ZH_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
-          echo "========== Compiling required packages =========="
+          compile_pkg() {
+            local pkg="$1"
+            local optional="$2"
+            echo "========== Compiling $pkg =========="
+            if make "package/$pkg/compile" -j"$(($(nproc)+1))"; then
+              echo "Compiled successfully: $pkg"
+            else
+              echo "::group::Detailed error log for $pkg (V=sc)"
+              make "package/$pkg/compile" -j1 V=sc 2>&1 | tee "error_${pkg}.log" || true
+              echo "::endgroup::"
+              echo "=== Last 50 lines of error_${pkg}.log ==="
+              tail -n 50 "error_${pkg}.log" || true
+              if [ "$optional" != "true" ]; then
+                return 1
+              else
+                echo "::warning::Optional package $pkg failed or unavailable, continuing."
+              fi
+            fi
+          }
+
           for target in $MAIN_DEDUP; do
-            echo "--- Compiling required target: $target ---"
-            make "package/$target/compile" -j"$(nproc)"
+            compile_pkg "$target" "false"
           done
 
-          echo "========== Compiling optional zh-cn packages =========="
           for zh_target in $OPT_DEDUP; do
             if make -n "package/$zh_target/compile" >/dev/null 2>&1; then
-              echo "--- Compiling zh-cn target: $zh_target ---"
-              make "package/$zh_target/compile" -j"$(nproc)" || echo "::warning::Failed compiling $zh_target"
+              compile_pkg "$zh_target" "true"
             else
-              echo "::notice::Target $zh_target does not exist in this SDK/feed, skipping."
+              echo "::notice::Target $zh_target not found in SDK, skipping."
             fi
           done
+
+          if command -v ccache >/dev/null 2>&1 && [ -d .ccache ]; then
+            echo "=== ccache statistics ==="
+            CCACHE_DIR="$PWD/.ccache" ccache -s || true
+          fi
+
+      - name: Check space usage
+        run: df -hT
 
       - name: Collect compiled APK/IPK artifacts
         run: |
