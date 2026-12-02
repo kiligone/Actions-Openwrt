@@ -8,17 +8,17 @@ on:
         required: true
         default: 'https://github.com/kiddin9/op-packages.git'
       target_packages:
-        description: '明确指定要编译的插件包名（多个用空格分隔，只复制并编译这里填的包）'
+        description: '明确指定要编译的插件包名（空格分隔，不要用中文逗号）'
         required: true
-        default: 'luci-app-store'
+        default: 'luci-app-uugamebooster uugamebooster'
       common_zh_cn:
-        description: '额外附带的中文语言包（空格分隔，可留空；不存在的会自动跳过）'
+        description: '额外附带的中文语言包（默认留空，按需填写）'
         required: false
         default: ''
       auto_plugin_zh_cn:
         description: '是否为输入的 luci-app-* 自动附带对应的 -zh-cn 语言包 (true/false)'
         required: false
-        default: 'false'
+        default: 'true'
 
 env:
   TZ: Asia/Shanghai
@@ -53,9 +53,12 @@ jobs:
         run: |
           mkdir -p tmp_repos sdk/package
 
-          # 收集需要复制进 sdk/package 的目标包名
-          WANT_NAMES="${{ github.event.inputs.target_packages }} ${{ github.event.inputs.common_zh_cn }}"
-          for pkg in ${{ github.event.inputs.target_packages }}; do
+          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
+          CLEAN_ZH=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
+          CLEAN_URLS=$(printf '%s' "${{ github.event.inputs.repo_urls }}" | tr '，,' '  ')
+
+          WANT_NAMES="$CLEAN_TARGETS $CLEAN_ZH"
+          for pkg in $CLEAN_TARGETS; do
             [ -z "$pkg" ] && continue
             if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
               WANT_NAMES="$WANT_NAMES luci-i18n-${pkg#luci-app-}-zh-cn"
@@ -64,7 +67,7 @@ jobs:
           WANT_DEDUP=$(echo "$WANT_NAMES" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
           idx=0
-          for url in ${{ github.event.inputs.repo_urls }}; do
+          for url in $CLEAN_URLS; do
             [ -z "$url" ] && continue
             idx=$((idx + 1))
             repo_dir="tmp_repos/repo_${idx}"
@@ -89,17 +92,9 @@ jobs:
             done < <(find "$repo_dir" -name "Makefile" | sort)
           done
 
-          echo "Copied packages in sdk/package:"
-          for want in $WANT_DEDUP; do
-            ls -ld "sdk/package/$want" 2>/dev/null || true
-          done
-
-      - name: Prepare SDK feeds and AX6000 default config
+      - name: Configure AX6000 target without feeds install -a
         working-directory: ./sdk
         run: |
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-
           {
             echo "CONFIG_TARGET_mediatek=y"
             echo "CONFIG_TARGET_mediatek_filogic=y"
@@ -110,8 +105,8 @@ jobs:
       - name: Build selected target packages and zh-cn translations
         working-directory: ./sdk
         run: |
-          MAIN_PKGS="${{ github.event.inputs.target_packages }}"
-          OPT_ZH_PKGS="${{ github.event.inputs.common_zh_cn }}"
+          MAIN_PKGS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
+          OPT_ZH_PKGS=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
 
           for pkg in $MAIN_PKGS; do
             [ -z "$pkg" ] && continue
@@ -126,14 +121,14 @@ jobs:
           echo "========== Compiling required packages =========="
           for target in $MAIN_DEDUP; do
             echo "--- Compiling required target: $target ---"
-            make "package/$target/compile" V=s -j"$(nproc)"
+            make "package/$target/compile" -j"$(nproc)"
           done
 
           echo "========== Compiling optional zh-cn packages =========="
           for zh_target in $OPT_DEDUP; do
             if make -n "package/$zh_target/compile" >/dev/null 2>&1; then
               echo "--- Compiling zh-cn target: $zh_target ---"
-              make "package/$zh_target/compile" V=s -j"$(nproc)" || echo "::warning::Failed compiling $zh_target"
+              make "package/$zh_target/compile" -j"$(nproc)" || echo "::warning::Failed compiling $zh_target"
             else
               echo "::notice::Target $zh_target does not exist in this SDK/feed, skipping."
             fi
