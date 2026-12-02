@@ -93,10 +93,7 @@ jobs:
             repo_dir="pkg_staging/repo_${idx}"
             echo "Cloning $url -> $repo_dir"
             if [ -n $TARGET_REF ]; then
-              echo "$TARGET_REF"
-              git clone "$url" "$repo_dir"
-              cd "$repo_dir"
-              git checkout $TARGET_REF
+              git clone --depth 1 --branch $TARGET_REF --single-branch "$url" "$repo_dir"
               #git -C "$repo_dir" fetch --all --tags --prune
               #git -C "$repo_dir" checkout "$TARGET_REF"
               #echo "Checked out $TARGET_REF at commit: $(git -C "$repo_dir" rev-parse --short HEAD)"
