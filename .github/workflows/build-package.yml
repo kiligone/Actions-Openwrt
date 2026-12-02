@@ -11,14 +11,6 @@ on:
         description: '明确指定要编译的插件包名（空格分隔，不要用中文逗号）'
         required: true
         default: 'luci-app-uugamebooster uugamebooster'
-      common_zh_cn:
-        description: '额外附带的中文语言包（默认留空，按需填写）'
-        required: false
-        default: ''
-      auto_plugin_zh_cn:
-        description: '是否为输入的 luci-app-* 自动附带对应的 -zh-cn 语言包 (true/false)'
-        required: false
-        default: 'true'
 
 env:
   TZ: Asia/Shanghai
@@ -80,17 +72,8 @@ jobs:
           mkdir -p pkg_staging sdk/package
 
           CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          CLEAN_ZH=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
           CLEAN_URLS=$(printf '%s' "${{ github.event.inputs.repo_urls }}" | tr '，,' '  ')
-
-          WANT_NAMES="$CLEAN_TARGETS $CLEAN_ZH"
-          for pkg in $CLEAN_TARGETS; do
-            [ -z "$pkg" ] && continue
-            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
-              WANT_NAMES="$WANT_NAMES luci-i18n-${pkg#luci-app-}-zh-cn"
-            fi
-          done
-          WANT_DEDUP=$(echo "$WANT_NAMES" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+          WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
           idx=0
           for url in $CLEAN_URLS; do
@@ -100,7 +83,7 @@ jobs:
             echo "Cloning $url -> $repo_dir"
             git clone --depth 1 "$url" "$repo_dir"
 
-            # 只复制明确需要的目标包、基础库及对应中文包到 sdk/package/
+            # 复制目标包及可能用到的基础库到 sdk/package/
             while IFS= read -r mf; do
               pkg_dir=$(dirname "$mf")
               [ "$pkg_dir" = "$repo_dir" ] && continue
@@ -132,18 +115,29 @@ jobs:
             done < <(find "$repo_dir" -name "Makefile" | sort)
           done
 
-      - name: Prepare luci feed and AX6000 target config
+      - name: Prepare luci feed, po2lmo, luci_mk.patch and AX6000 config
         working-directory: ./sdk
         run: |
           ./scripts/feeds update luci
+
           CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
           for pkg in $CLEAN_TARGETS; do
             [ -z "$pkg" ] && continue
             ./scripts/feeds install -f "$pkg" 2>/dev/null || true
-            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
-              ./scripts/feeds install -f "luci-i18n-${pkg#luci-app-}-zh-cn" 2>/dev/null || true
-            fi
           done
+
+          # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
+          mkdir -p staging_dir/host/bin
+          curl -fsSL https://raw.githubusercontent.com/kiddin9/packages-compile/main/devices/common/po2lmo -o staging_dir/host/bin/po2lmo
+          chmod +x staging_dir/host/bin/po2lmo
+
+          # 2. 下载并应用 luci_mk.patch，将中文翻译直接合并进 luci-app 主包
+          curl -fsSL https://raw.githubusercontent.com/kiddin9/packages-compile/main/devices/common/patches/luci_mk.patch -o /tmp/luci_mk.patch
+          sed -i 's|((\$\$1 + 365\*24\*60\*60))|1|' /tmp/luci_mk.patch
+          patch -p1 --no-backup-if-mismatch -i /tmp/luci_mk.patch
+
+          # 屏蔽多余的扫描警告（与 custom2.sh 一致）
+          sed -i '/WARNING: Makefile/d' scripts/package-metadata.pl || true
 
           {
             echo "CONFIG_TARGET_mediatek=y"
@@ -156,21 +150,10 @@ jobs:
         working-directory: ./sdk
         run: |
           MAIN_PKGS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          OPT_ZH_PKGS=$(printf '%s' "${{ github.event.inputs.common_zh_cn }}" | tr '，,' '  ')
-
-          for pkg in $MAIN_PKGS; do
-            [ -z "$pkg" ] && continue
-            if [ "${{ github.event.inputs.auto_plugin_zh_cn }}" = "true" ] && [[ "$pkg" == luci-app-* ]]; then
-              OPT_ZH_PKGS="$OPT_ZH_PKGS luci-i18n-${pkg#luci-app-}-zh-cn"
-            fi
-          done
-
           MAIN_DEDUP=$(echo "$MAIN_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
-          OPT_DEDUP=$(echo "$OPT_ZH_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
           compile_pkg() {
             local pkg="$1"
-            local optional="$2"
             echo "========== Compiling $pkg =========="
             if make "package/$pkg/compile" -j"$(($(nproc)+1))"; then
               echo "Compiled successfully: $pkg"
@@ -180,24 +163,12 @@ jobs:
               echo "::endgroup::"
               echo "=== Last 50 lines of error_${pkg}.log ==="
               tail -n 50 "error_${pkg}.log" || true
-              if [ "$optional" != "true" ]; then
-                return 1
-              else
-                echo "::warning::Optional package $pkg failed or unavailable, continuing."
-              fi
+              return 1
             fi
           }
 
           for target in $MAIN_DEDUP; do
-            compile_pkg "$target" "false"
-          done
-
-          for zh_target in $OPT_DEDUP; do
-            if make -n "package/$zh_target/compile" >/dev/null 2>&1; then
-              compile_pkg "$zh_target" "true"
-            else
-              echo "::notice::Target $zh_target not found in SDK, skipping."
-            fi
+            compile_pkg "$target"
           done
 
       - name: Check space usage
