@@ -111,7 +111,17 @@ jobs:
             echo "CONFIG_TARGET_mediatek=y"
             echo "CONFIG_TARGET_mediatek_filogic=y"
             echo "CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000=y"
+            echo "CONFIG_ALL=n"
+            echo "CONFIG_ALL_KMODS=n"
+            echo "CONFIG_ALL_NONSHARED=n"
+            echo "CONFIG_DEVEL=y"
+            echo "CONFIG_CCACHE=y"
           } >> .config
+          
+          for pkg in $NORMALIZED_PKGS; do
+            [ -z "$pkg" ] && continue
+            echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+          done
           
           make defconfig
 
@@ -119,18 +129,18 @@ jobs:
         uses: klever1988/cachewrtbuild@main
         with:
           #是否一并缓存.ccache目录，如果你启用了ccache。这是唯一的常用参数，其他三个用于除错，一般不需要调整
-          ccache: false
+          ccache: true
 
           #是否缓存工具链目录
           toolchain: true
 
           #是否跳过工具链编译
-          skip: true
+          skip: false
 
           #清空缓存
           clean: false
         
-          mixkey: "ax6000"
+          mixkey: "ax6000pkg"
           prefix: ${{ github.workspace }}/sdk
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
