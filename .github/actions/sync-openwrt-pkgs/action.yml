@@ -20,11 +20,19 @@ inputs:
     description: Destination package directory inside OpenWrt SDK
     required: false
     default: sdk/package
+outputs:
+  target-packages:
+    description: Normalized, deduplicated target packages separated by newlines
+    value: ${{ steps.sync.outputs.target_packages }}
+  target-packages-space:
+    description: Normalized, deduplicated target packages separated by spaces
+    value: ${{ steps.sync.outputs.target_packages_space }}
 
 runs:
   using: composite
   steps:
-    - name: Sync and copy OpenWrt packages
+    - id: sync
+      name: Sync and copy OpenWrt packages
       shell: bash
       env:
         INPUT_REPO_URLS: ${{ inputs.repo-urls }}
@@ -45,6 +53,14 @@ runs:
         CLEAN_TARGETS=$(clean_list_input "$INPUT_TARGET_PACKAGES")
         CLEAN_URLS=$(clean_list_input "$INPUT_REPO_URLS")
         WANT_DEDUP=$(printf '%s\n' "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+        WANT_SPACE=$(printf '%s\n' "$WANT_DEDUP" | paste -sd ' ' -)
+
+        {
+          echo "target_packages<<EOF"
+          printf '%s\n' "$WANT_DEDUP"
+          echo "EOF"
+          echo "target_packages_space=${WANT_SPACE}"
+        } >> "$GITHUB_OUTPUT"
 
         get_pkg_name() {
           local mf="$1"
