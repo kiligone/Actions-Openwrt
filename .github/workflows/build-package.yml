@@ -120,6 +120,27 @@ jobs:
                 echo "Copying $pkg_dir -> $dest_dir"
                 rm -rf "$dest_dir"
                 cp -r "$pkg_dir" "$dest_dir"
+                if [ -f "$dest_mf" ]; then
+                  pkg_ver=$(sed -n 's/^PKG_VERSION:=//p' "$dest_mf" | head -n 1 | tr -d '[:space:]')
+                  if [ -n "$pkg_ver" ] && ! echo "$pkg_ver" | grep -q '\$' && echo "$pkg_ver" | grep -qE '[-_]'; then
+                    fixed_ver=$(printf '%s' "$pkg_ver" | sed 's/[-_]/./g')
+                    sed -i "s|^PKG_VERSION:=.*|PKG_VERSION:=${fixed_ver}|" "$dest_mf"
+                    echo "::notice file=$dest_mf::[$dir_base] Fixed PKG_VERSION: '$pkg_ver' -> '$fixed_ver' for APK"
+                  fi
+
+                  if grep -q '^PKG_RELEASE:=' "$dest_mf"; then
+                    pkg_rel=$(sed -n 's/^PKG_RELEASE:=//p' "$dest_mf" | head -n 1 | tr -d '[:space:]')
+                    if [ -z "$pkg_rel" ]; then
+                      sed -i 's|^PKG_RELEASE:=.*|PKG_RELEASE:=1|' "$dest_mf"
+                      echo "::notice file=$dest_mf::[$dir_base] Empty PKG_RELEASE set to 1 for APK"
+                    elif ! echo "$pkg_rel" | grep -q '\$' && ! echo "$pkg_rel" | grep -qE '^[0-9]+$'; then
+                      fixed_rel=$(printf '%s' "$pkg_rel" | grep -oE '[0-9]+' | head -n 1)
+                      [ -z "$fixed_rel" ] && fixed_rel="1"
+                      sed -i "s|^PKG_RELEASE:=.*|PKG_RELEASE:=${fixed_rel}|" "$dest_mf"
+                      echo "::notice file=$dest_mf::[$dir_base] Fixed PKG_RELEASE: '$pkg_rel' -> '$fixed_rel' for APK"
+                    fi
+                  fi
+                fi
               fi
             done < <(find "$repo_dir" -name "Makefile" | sort)
           done
