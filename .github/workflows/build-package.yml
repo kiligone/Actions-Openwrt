@@ -94,6 +94,11 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/llvm\.download-ci-llvm=false/llvm.download-ci-llvm=true/g' feeds/packages/lang/rust/Makefile
+            grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile || true
+          fi
+
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
           mkdir -p staging_dir/host/bin
           curl -fsSL https://raw.githubusercontent.com/kiddin9/packages-compile/main/devices/common/po2lmo -o staging_dir/host/bin/po2lmo
@@ -123,11 +128,6 @@ jobs:
             echo "CONFIG_PACKAGE_${pkg}=m" >> .config
           done
           
-          rustup target add aarch64-unknown-linux-musl
-          mkdir -p staging_dir/host/bin staging_dir/hostpkg/stamp
-          ln -sf "$(which rustc)" staging_dir/host/bin/rustc
-          ln -sf "$(which cargo)" staging_dir/host/bin/cargo
-          touch staging_dir/hostpkg/stamp/.rust_installed
           make defconfig
 
       - name: Cache
