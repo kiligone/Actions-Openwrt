@@ -77,66 +77,27 @@ jobs:
           tar -xf sdk.tar.zst -C sdk --strip-components=1
           rm -f sdk.tar.zst
 
-      - name: Clone plugin repos to staging dir and copy needed packages to sdk/package
-        run: |
-          mkdir -p pkg_staging sdk/package
-          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          CLEAN_URLS=$(printf '%s' "${{ github.event.inputs.repo_urls }}" | tr '，,' '  ')
-          TARGET_REF="${{ github.event.inputs.target_ref }}"
-          WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
-          idx=0
-          for url in $CLEAN_URLS; do
-            [ -z "$url" ] && continue
-            idx=$((idx + 1))
-            repo_dir="pkg_staging/repo_${idx}"
-            echo "Cloning $url -> $repo_dir"
-            if [ -n "$TARGET_REF" ]; then
-              git clone --depth=1 --branch "$TARGET_REF" --single-branch "$url" "$repo_dir"| true
-            else
-              git clone --depth 1 "$url" "$repo_dir"
-            fi
-            # 复制目标包及可能用到的基础库到 sdk/package/
-            while IFS= read -r mf; do
-              pkg_dir=$(dirname "$mf")
-              [ "$pkg_dir" = "$repo_dir" ] && continue
-              dir_base=$(basename "$pkg_dir")
-              pkg_title=$(sed -n 's/^PKG_NAME:=//p' "$mf" | head -n 1 | tr -d '[:space:]')
-              is_needed=0
-              case "$dir_base" in
-                lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx)
-                  is_needed=1
-                  ;;
-              esac
-              if [ "$is_needed" -eq 0 ]; then
-                for want in $WANT_DEDUP; do
-                  if [ "$dir_base" = "$want" ] || [ "$pkg_title" = "$want" ]; then
-                    is_needed=1
-                    break
-                  fi
-                done
-              fi
-              if [ "$is_needed" -eq 1 ]; then
-                dest_dir="sdk/package/$dir_base"
-                echo "Copying $pkg_dir -> $dest_dir"
-                rm -rf "$dest_dir"
-                cp -r "$pkg_dir" "$dest_dir"
-                dest_mf="$dest_dir/Makefile"
-                if [ -f "$dest_mf" ]; then
-                  sed -i -E '/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?]?=[[:space:]]*beta([[:space:]]*(#.*)?)?$/d' "$dest_mf"
-                fi
-              fi
-            done < <(find "$repo_dir" -name "Makefile" | sort)
-          done
+      - id: sync_pkgs
+        name: Clone plugin repos and copy needed packages
+        uses: ./.github/actions/sync-openwrt-pkgs
+        with:
+          repo-urls: ${{ github.event.inputs.repo_urls }}
+          target-packages: ${{ github.event.inputs.target_packages }}
+          target-ref: ${{ github.event.inputs.target_ref }}
+          sdk-pkg-dir: sdk/package
+      
       - name: Prepare luci feed, po2lmo, luci_mk.patch and AX6000 config
         working-directory: ./sdk
+        env:
+          NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
           ./scripts/feeds update luci
-
-          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          for pkg in $CLEAN_TARGETS; do
+          while IFS= read -r pkg; do
             [ -z "$pkg" ] && continue
             ./scripts/feeds install -f "$pkg" 2>/dev/null || true
-          done
+          done <<EOF
+          $NORMALIZED_PKGS
+          EOF
 
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
           mkdir -p staging_dir/host/bin
@@ -160,10 +121,10 @@ jobs:
 
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
+        env:
+          NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
-          MAIN_PKGS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          MAIN_DEDUP=$(echo "$MAIN_PKGS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
-
+        
           compile_pkg() {
             local pkg="$1"
             echo "========== Compiling $pkg =========="
@@ -179,33 +140,43 @@ jobs:
             fi
           }
 
-          for target in $MAIN_DEDUP; do
+          while IFS= read -r target; do
+            [ -z "$target" ] && continue
             compile_pkg "$target"
-          done
+          done <<EOF
+          $NORMALIZED_PKGS
+          EOF
 
       - name: Check space usage
         run: df -hT
 
       - name: Collect only requested APK/IPK packages without deleting sdk/bin
+        env:
+          NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
+          set -euo pipefail
           rm -rf output_pkgs
           mkdir -p output_pkgs
 
           CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
           WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
 
-          if [ -d sdk/bin ]; then
+          if [ -d sdk/bin ] && [ -n "${NORMALIZED_PKGS//[:space:]/}" ]; then
             while IFS= read -r -d '' pkg_file; do
               fname=$(basename "$pkg_file")
               matched=0
-              for want in $WANT_DEDUP; do
+
+              while IFS= read -r want; do
+                [ -z "$want" ] && continue
                 case "$fname" in
                   "${want}_"*|"${want}-"*|"${want}.apk"|"${want}.ipk")
                     matched=1
                     break
                     ;;
                 esac
-              done
+              done <<EOF
+              $NORMALIZED_PKGS
+              EOF
               if [ "$matched" -eq 1 ]; then
                 echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
                 cp -f "$pkg_file" "output_pkgs/$fname"
