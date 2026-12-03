@@ -92,7 +92,10 @@ jobs:
           NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
+          for pkg in $NORMALIZED_PKGS; do
+            [ -z "$pkg" ] && continue
+            ./scripts/feeds install -f "$pkg" 2>/dev/null || true
+          done
 
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
           mkdir -p staging_dir/host/bin
@@ -111,13 +114,8 @@ jobs:
             echo "CONFIG_TARGET_mediatek=y"
             echo "CONFIG_TARGET_mediatek_filogic=y"
             echo "CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000=y"
-            echo "CONFIG_ALL=n"
-            echo "CONFIG_ALL_KMODS=n"
-            echo "CONFIG_ALL_NONSHARED=n"
           } >> .config
-          for pkg in $NORMALIZED_PKGS; do
-            echo "CONFIG_PACKAGE_${pkg}=m" >> .config
-          done
+          
           make defconfig
 
       - name: Compile selected packages with detailed error capture
