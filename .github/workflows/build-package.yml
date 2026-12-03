@@ -111,7 +111,13 @@ jobs:
             echo "CONFIG_TARGET_mediatek=y"
             echo "CONFIG_TARGET_mediatek_filogic=y"
             echo "CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000=y"
+            echo "CONFIG_ALL=n"
+            echo "CONFIG_ALL_KMODS=n"
+            echo "CONFIG_ALL_NONSHARED=n"
           } >> .config
+          for pkg in $NORMALIZED_PKGS; do
+            echo "CONFIG_PACKAGE_${pkg}=m" >> .config
+          done
           make defconfig
 
       - name: Compile selected packages with detailed error capture
@@ -138,9 +144,7 @@ jobs:
           while IFS= read -r target; do
             [ -z "$target" ] && continue
             compile_pkg "$target"
-          done <<EOF
-          $NORMALIZED_PKGS
-          EOF
+          done <<< "$NORMALIZED_PKGS"
 
       - name: Check space usage
         run: df -hT
@@ -169,9 +173,7 @@ jobs:
                     break
                     ;;
                 esac
-              done <<EOF
-              $NORMALIZED_PKGS
-              EOF
+              done <<< "$NORMALIZED_PKGS"
               if [ "$matched" -eq 1 ]; then
                 echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
                 cp -f "$pkg_file" "output_pkgs/$fname"
