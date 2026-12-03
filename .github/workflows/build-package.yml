@@ -123,6 +123,11 @@ jobs:
             echo "CONFIG_PACKAGE_${pkg}=m" >> .config
           done
           
+          rustup target add aarch64-unknown-linux-musl
+          mkdir -p staging_dir/host/bin staging_dir/hostpkg/stamp
+          ln -sf "$(which rustc)" staging_dir/host/bin/rustc
+          ln -sf "$(which cargo)" staging_dir/host/bin/cargo
+          touch staging_dir/hostpkg/stamp/.rust_installed
           make defconfig
 
       - name: Cache
