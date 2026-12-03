@@ -97,17 +97,9 @@ runs:
           [ -z "$dir_base" ] && return 0
 
           local is_needed=0
-          case "$dir_base" in
-            lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx) is_needed=1 ;;
-          esac
-
-          if [ "$is_needed" -eq 0 ] && [ -n "$pkg_name" ]; then
-            case "$pkg_name" in
-              lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx) is_needed=1 ;;
-            esac
-          fi
-
-          if [ "$is_needed" -eq 0 ]; then
+          if [ "$mode" = "single" ] && [ -z "$WANT_DEDUP" ]; then
+            is_needed=1
+          else
             for want in $WANT_DEDUP; do
               if [ "$dir_base" = "$want" ] || [ "$pkg_name" = "$want" ]; then
                 is_needed=1
