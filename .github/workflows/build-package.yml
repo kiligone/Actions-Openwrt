@@ -92,10 +92,7 @@ jobs:
           NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
           ./scripts/feeds update -a
-          for pkg in $NORMALIZED_PKGS; do
-            [ -z "$pkg" ] && continue
-            ./scripts/feeds install -f "$pkg" 2>/dev/null || true
-          done
+          ./scripts/feeds install -a
 
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
           mkdir -p staging_dir/host/bin
@@ -118,6 +115,23 @@ jobs:
           
           make defconfig
 
+      - name: Cache
+        uses: klever1988/cachewrtbuild@main
+        with:
+          #是否一并缓存.ccache目录，如果你启用了ccache。这是唯一的常用参数，其他三个用于除错，一般不需要调整
+          ccache: false
+
+          #是否缓存工具链目录
+          toolchain: true
+
+          #是否跳过工具链编译
+          skip: true
+
+          #清空缓存
+          clean: false
+        
+          mixkey: "ax6000"
+          prefix: ${{ github.workspace }}/sdk
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
         env:
