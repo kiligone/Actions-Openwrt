@@ -1,0 +1,142 @@
+name: Sync OpenWrt Packages
+description: Clone plugin repos, detect single/multi-package layout, filter packages, and clean PKG_RELEASE
+inputs:
+  repo-urls:
+    description: Repository URLs separated by comma, Chinese comma, or whitespace
+    required: true
+  target-packages:
+    description: Target package names or directory names
+    required: false
+    default: ""
+  target-ref:
+    description: Optional git branch or tag ref
+    required: false
+    default: ""
+  staging-dir:
+    description: Staging directory for cloned repositories
+    required: false
+    default: pkg_staging
+  sdk-pkg-dir:
+    description: Destination package directory inside OpenWrt SDK
+    required: false
+    default: sdk/package
+
+runs:
+  using: composite
+  steps:
+    - name: Sync and copy OpenWrt packages
+      shell: bash
+      env:
+        INPUT_REPO_URLS: ${{ inputs.repo-urls }}
+        INPUT_TARGET_PACKAGES: ${{ inputs.target-packages }}
+        INPUT_TARGET_REF: ${{ inputs.target-ref }}
+        STAGING_DIR: ${{ inputs.staging-dir }}
+        SDK_PKG_DIR: ${{ inputs.sdk-pkg-dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$STAGING_DIR" "$SDK_PKG_DIR"
+
+        clean_list_input() {
+          printf '%s\n' "${1:-}" \
+            | tr -d '\r' \
+            | sed -E 's/[，、；;[:space:]]+/ /g; s/^[[:space:]]+//; s/[[:space:]]+$//'
+        }
+
+        CLEAN_TARGETS=$(clean_list_input "$INPUT_TARGET_PACKAGES")
+        CLEAN_URLS=$(clean_list_input "$INPUT_REPO_URLS")
+        WANT_DEDUP=$(printf '%s\n' "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+
+        get_pkg_name() {
+          local mf="$1"
+          sed -n -E 's/^[[:space:]]*PKG_NAME[[:space:]]*[:?+]?=[[:space:]]*([^[:space:]#]+).*/\1/p' "$mf" | head -n 1 | tr -d '[:space:]'
+        }
+
+        clean_pkg_release() {
+          local mf="$1"
+          [ -f "$mf" ] || return 0
+          sed -i -E '/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=[[:space:]]*beta([[:space:]]*(#.*)?)?$/d' "$mf"
+        }
+
+        copy_pkg_if_needed() {
+          local pkg_dir="$1"
+          local mf="$2"
+          local mode="$3"
+          local raw_url="$4"
+
+          [ -f "$mf" ] || return 0
+
+          local pkg_name
+          pkg_name="$(get_pkg_name "$mf")"
+
+          local dir_base
+          if [ "$mode" = "single" ]; then
+            local clean_repo_url="${raw_url%/}"
+            local repo_slug
+            repo_slug="$(basename "${clean_repo_url%.git}")"
+            dir_base="${pkg_name:-$repo_slug}"
+          else
+            dir_base="$(basename "$pkg_dir")"
+          fi
+
+          [ -z "$dir_base" ] && return 0
+
+          local is_needed=0
+          case "$dir_base" in
+            lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx) is_needed=1 ;;
+          esac
+
+          if [ "$is_needed" -eq 0 ] && [ -n "$pkg_name" ]; then
+            case "$pkg_name" in
+              lib*|wxbase|rapidjson|jpcre2|toml11|quickjspp|upx) is_needed=1 ;;
+            esac
+          fi
+
+          if [ "$is_needed" -eq 0 ]; then
+            for want in $WANT_DEDUP; do
+              if [ "$dir_base" = "$want" ] || [ "$pkg_name" = "$want" ]; then
+                is_needed=1
+                break
+              fi
+            done
+          fi
+
+          if [ "$is_needed" -eq 1 ]; then
+            local dest_dir="${SDK_PKG_DIR}/${dir_base}"
+            echo "Copying ($mode) $pkg_dir -> $dest_dir"
+            rm -rf "$dest_dir"
+            cp -r "$pkg_dir" "$dest_dir"
+            clean_pkg_release "$dest_dir/Makefile"
+          fi
+        }
+
+        idx=0
+        for raw_url in $CLEAN_URLS; do
+          [ -z "$raw_url" ] && continue
+          url="${raw_url%/}"
+          idx=$((idx + 1))
+          repo_dir="${STAGING_DIR}/repo_${idx}"
+          rm -rf "$repo_dir"
+
+          echo "Cloning $url -> $repo_dir"
+          if [ -n "$INPUT_TARGET_REF" ]; then
+            git clone --depth=1 --branch "$INPUT_TARGET_REF" --single-branch "$url" "$repo_dir" || true
+          else
+            git clone --depth=1 "$url" "$repo_dir"
+          fi
+
+          [ -d "$repo_dir" ] || continue
+
+          sub_mf_count=$(find "$repo_dir" -mindepth 2 -name "Makefile" -type f | wc -l)
+
+          if [ -f "$repo_dir/Makefile" ] && [ "$sub_mf_count" -eq 0 ]; then
+            echo "Detected single-package repo: $url"
+            copy_pkg_if_needed "$repo_dir" "$repo_dir/Makefile" "single" "$url"
+          else
+            echo "Detected multi-package repo ($sub_mf_count sub Makefiles): $url"
+            while IFS= read -r mf; do
+              pkg_dir=$(dirname "$mf")
+              [ "$pkg_dir" = "$repo_dir" ] && continue
+              copy_pkg_if_needed "$pkg_dir" "$mf" "multi" "$url"
+            done < <(find "$repo_dir" -mindepth 2 -name "Makefile" -type f | sort)
+          fi
+        done
