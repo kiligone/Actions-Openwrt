@@ -91,13 +91,8 @@ jobs:
         env:
           NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
         run: |
-          ./scripts/feeds update luci
-          while IFS= read -r pkg; do
-            [ -z "$pkg" ] && continue
-            ./scripts/feeds install -f "$pkg" 2>/dev/null || true
-          done <<EOF
-          $NORMALIZED_PKGS
-          EOF
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
 
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
           mkdir -p staging_dir/host/bin
