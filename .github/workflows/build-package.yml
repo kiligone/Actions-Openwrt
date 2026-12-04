@@ -94,9 +94,21 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+          rustup target add aarch64-unknown-linux-musl
           if [ -f feeds/packages/lang/rust/Makefile ]; then
-            sed -i 's/llvm\.download-ci-llvm=false/llvm.download-ci-llvm=true/g' feeds/packages/lang/rust/Makefile
-            grep -n "download-ci-llvm" feeds/packages/lang/rust/Makefile || true
+            sed -i '/define Host\/Compile/,$d' feeds/packages/lang/rust/Makefile
+            cat << 'EOF' >> feeds/packages/lang/rust/Makefile
+              define Host/Compile
+                     true
+              endef
+              define Host/Install
+                     mkdir -p $(STAGING_DIR_HOSTPKG)/bin
+                     ln -sf $$(which rustc) $(STAGING_DIR_HOSTPKG)/bin/rustc
+                     ln -sf $$(which cargo) $(STAGING_DIR_HOSTPKG)/bin/cargo
+              endef
+
+              $(eval $(call HostBuild))
+              EOF
           fi
 
           # 1. 下载预编译的 po2lmo 到 staging_dir/host/bin/
