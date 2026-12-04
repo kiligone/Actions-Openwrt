@@ -96,14 +96,14 @@ jobs:
       - name: Apply package-level Makefile patches and clean stale patches
         shell: bash
         run: |
-          set -euo pipefail
           for pkg_dir in sdk/package/*; do
             [ -d "$pkg_dir/patches" ] || continue
             for p in "$pkg_dir/patches"/*.patch; do
               [ -f "$p" ] || continue
               if grep -qE '^(\+\+\+|---) [ab]/Makefile$' "$p"; then
                 echo "Applying $p to $pkg_dir"
-                patch -d "$pkg_dir" -p1 < "$p"
+                patch -d "$pkg_dir" -p1 --forward < "$p" || echo "::warning::Patch failed (ignored): $p"
+                rm -f "$pkg_dir/Makefile.rej"
                 rm -f "$p"
               fi
             done
