@@ -100,12 +100,10 @@ jobs:
             [ -d "$pkg_dir/patches" ] || continue
             for p in "$pkg_dir/patches"/*.patch; do
               [ -f "$p" ] || continue
-              if grep -qE '^(\+\+\+|---) [ab]/Makefile$' "$p"; then
-                echo "Applying $p to $pkg_dir"
-                patch -d "$pkg_dir" -p1 --forward < "$p" || echo "::warning::Patch failed (ignored): $p"
-                rm -f "$pkg_dir/Makefile.rej"
-                rm -f "$p"
-              fi
+              echo "Applying $p to $pkg_dir"
+              patch -d "$pkg_dir" -p1 --batch --forward < "$p" || echo "::warning::Some hunks failed or were skipped in $p"
+              find "$pkg_dir" -name "*.rej" -delete 2>/dev/null || true
+              rm -f "$p"
             done
             rmdir --ignore-fail-on-non-empty "$pkg_dir/patches" 2>/dev/null || true
           done
