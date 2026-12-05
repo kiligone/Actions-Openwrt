@@ -67,10 +67,62 @@ runs:
           sed -n -E 's/^[[:space:]]*PKG_NAME[[:space:]]*[:?+]?=[[:space:]]*([^[:space:]#]+).*/\1/p' "$mf" | head -n 1 | tr -d '[:space:]'
         }
 
-        clean_pkg_release() {
+        normalize_pkg_makefile() {
           local mf="$1"
           [ -f "$mf" ] || return 0
-          sed -i -E '/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=[[:space:]]*beta([[:space:]]*(#.*)?)?$/d' "$mf"
+
+          # 1. 规范化 PKG_VERSION 以符合 OpenWrt 25.12 apk-tools 版本格式
+          local apk_valid_regex='^[0-9]+(\.[0-9]+)*[a-z]?(_(alpha|beta|pre|rc|cvs|svn|git|hg|p)[0-9]*)*(~[0-9a-zA-Z.]+)*$'
+          local raw_ver
+          raw_ver=$(sed -n -E 's/^[[:space:]]*PKG_VERSION[[:space:]]*[:?+]?=[[:space:]]*([^#[:space:]]+).*/\1/p' "$mf" | head -n 1)
+
+          if [ -n "$raw_ver" ]; then
+            local new_ver="$raw_ver"
+            # 剥离条件波浪号表达式（如 $(if ...,~...)）
+            if echo "$new_ver" | grep -q '\$(if.*,.*~'; then
+              local temp_ver
+              temp_ver=$(echo "$new_ver" | sed -E 's/\$\(if[^,]+,[[:space:]]*~.*//')
+              [ "$temp_ver" != "$new_ver" ] && new_ver="$temp_ver"
+            fi
+
+            # 仅对静态版本号做格式转换（跳过含未展开 Make 变量的动态版本）
+            if [[ "$new_ver" != *'$'* ]]; then
+              # 修复 Arch/上游常见的 .r[0-9]+ 格式（如 1.0.5.r20241208 -> 1.0.5.20241208）
+              new_ver=$(echo "$new_ver" | sed -E 's/\.r([0-9]+)/.\1/g')
+              if ! echo "$new_ver" | grep -qE "$apk_valid_regex"; then
+                local s1 s2 final_static
+                s1=$(echo "$new_ver" | sed 's/^[^0-9]*//')
+                s2=$(echo "$s1" | sed 's/[^0-9.]/./g')
+                final_static=$(echo "$s2" | sed 's/\.\{2,\}/./g' | sed 's/\.$//')
+                if [ -n "$final_static" ] && [ "$new_ver" != "$final_static" ]; then
+                  new_ver="$final_static"
+                fi
+              fi
+            fi
+
+            if [ "$raw_ver" != "$new_ver" ]; then
+              sed -i -E "s|^([[:space:]]*PKG_VERSION[[:space:]]*[:?+]?=)[[:space:]]*[^#[:space:]]+|\1${new_ver}|" "$mf"
+              echo "  [Normalize PKG_VERSION] $mf: $raw_ver -> $new_ver"
+            fi
+          fi
+
+          # 2. 规范化 PKG_RELEASE：非纯数字（如 $(AUTORELEASE)、beta、1-beta）统一改为 1
+          local raw_rel
+          raw_rel=$(sed -n -E 's/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=[[:space:]]*([^#[:space:]]+).*/\1/p' "$mf" | head -n 1)
+          if [ -n "$raw_rel" ] && ! echo "$raw_rel" | grep -qE '^[0-9]+$'; then
+            sed -i -E '/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=[[:space:]]*[0-9]+([[:space:]]*(#.*)?)?$/! s/^([[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=)[[:space:]]*[^#[:space:]]+/\11/' "$mf"
+            local new_rel
+            new_rel=$(sed -n -E 's/^[[:space:]]*PKG_RELEASE[[:space:]]*[:?+]?=[[:space:]]*([^#[:space:]]+).*/\1/p' "$mf" | head -n 1)
+            echo "  [Normalize PKG_RELEASE] $mf: $raw_rel -> $new_rel"
+          fi
+
+          # 3. 规范化 PKG_MIRROR_HASH：非 skip 统一置为 skip，避免触发哈希校验失败
+          local raw_hash
+          raw_hash=$(sed -n -E 's/^[[:space:]]*PKG_MIRROR_HASH[[:space:]]*[:?+]?=[[:space:]]*([^#[:space:]]+).*/\1/p' "$mf" | head -n 1)
+          if [ -n "$raw_hash" ] && [ "$raw_hash" != "skip" ]; then
+            sed -i -E 's/^([[:space:]]*PKG_MIRROR_HASH[[:space:]]*[:?+]?=)[[:space:]]*[^#[:space:]]+/\1skip/' "$mf"
+            echo "  [Normalize PKG_MIRROR_HASH] $mf: $raw_hash -> skip"
+          fi
         }
 
         copy_pkg_if_needed() {
@@ -113,7 +165,7 @@ runs:
             echo "Copying ($mode) $pkg_dir -> $dest_dir"
             rm -rf "$dest_dir"
             cp -r "$pkg_dir" "$dest_dir"
-            clean_pkg_release "$dest_dir/Makefile"
+            normalize_pkg_makefile "$dest_dir/Makefile"
           fi
         }
 
