@@ -15,6 +15,10 @@ on:
         description: '明确指定要编译的插件包名（空格分隔，不要用中文逗号）'
         required: true
         default: 'luci-app-uugamebooster uugamebooster'
+      extra_packages:
+        description: '可选：明确指定要额外收集的包名（空格分隔，不要用中文逗号）'
+        required: false
+        default: ''
       publish_release:
         description: '是否同时发布到当前仓库 GitHub Releases (true/false)'
         required: false
@@ -102,6 +106,7 @@ jobs:
         with:
           repo-urls: ${{ github.event.inputs.repo_urls }}
           target-packages: ${{ github.event.inputs.target_packages }}
+          extra-packages: ${{ github.event.inputs.extra_packages }}
           target-ref: ${{ github.event.inputs.target_ref }}
           sdk-pkg-dir: sdk/package
       
@@ -265,6 +270,7 @@ jobs:
             if [ -e "$d" ]; then
               echo "--- $d ---"
               du -sh "$d" 2>/dev/null || true
+              ls -la "$d" 2>/dev/null | head -n 20 || true
               find "$d" -maxdepth 3 -not -path '*/.*' 2>/dev/null | head -n 40 || true
             else
               echo "--- $d: [not present] ---"
@@ -273,35 +279,44 @@ jobs:
 
       - name: Collect only requested APK/IPK packages without deleting sdk/bin
         env:
-          NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.target-packages }}
+          NORMALIZED_PKGS: ${{ steps.sync_pkgs.outputs.collect-packages }}
         run: |
           set -euo pipefail
           rm -rf output_pkgs
           mkdir -p output_pkgs
 
-          CLEAN_TARGETS=$(printf '%s' "${{ github.event.inputs.target_packages }}" | tr '，,' '  ')
-          WANT_DEDUP=$(echo "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
+          WANT_LIST=$(printf '%s\n' "${NORMALIZED_PKGS:-}" | tr -d '\r' | awk 'NF && !seen[$0]++')
 
-          if [ -d sdk/bin ] && [ -n "${NORMALIZED_PKGS//[:space:]/}" ]; then
-            while IFS= read -r -d '' pkg_file; do
-              fname=$(basename "$pkg_file")
-              matched=0
-
-              while IFS= read -r want; do
-                [ -z "$want" ] && continue
-                case "$fname" in
-                  "${want}_"*|"${want}-"*|"${want}.apk"|"${want}.ipk")
-                    matched=1
-                    break
-                    ;;
-                esac
-              done <<< "$NORMALIZED_PKGS"
-              if [ "$matched" -eq 1 ]; then
-                echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
-                cp -f "$pkg_file" "output_pkgs/$fname"
-              fi
-            done < <(find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -print0)
+          if [ -z "$WANT_LIST" ]; then
+            echo "::warning::没有指定任何需要收集的包名（collect-packages 为空）。"
+            exit 0
           fi
+
+          declare -A pkg_found
+          while IFS= read -r want; do
+            [ -z "$want" ] && continue
+            pkg_found["$want"]=0
+          done <<< "$WANT_LIST"
+
+          while IFS= read -r -d '' pkg_file; do
+            fname=$(basename "$pkg_file")
+            while IFS= read -r want; do
+              [ -z "$want" ] && continue
+              case "$fname" in
+                "${want}_"*|"${want}-"*|"${want}.apk"|"${want}.ipk")
+                  echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
+                  cp -f "$pkg_file" "output_pkgs/$fname"
+                  pkg_found["$want"]=1
+                  ;;
+              esac
+            done <<< "$WANT_LIST"
+          done < <(find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) -print0)
+
+          for want in "${!pkg_found[@]}"; do
+            if [ "${pkg_found[$want]}" -eq 0 ]; then
+              echo "::warning::未在 sdk/bin 中找到包 '$want' 对应的 .apk 或 .ipk 产物"
+            fi
+          done
 
           echo "=== Files in output_pkgs ==="
           ls -lh output_pkgs/
