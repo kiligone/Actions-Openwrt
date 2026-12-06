@@ -8,6 +8,10 @@ inputs:
     description: Target package names or directory names
     required: false
     default: ""
+  extra-packages:
+    description: Optional extra dependency/package names to merge for collection (empty allowed)
+    required: false
+    default: ""
   target-ref:
     description: Optional git branch or tag ref
     required: false
@@ -27,6 +31,12 @@ outputs:
   target-packages-space:
     description: Normalized, deduplicated target packages separated by spaces
     value: ${{ steps.sync.outputs.target_packages_space }}
+  collect-packages:
+    description: Merged and deduplicated packages (target + extra) separated by newlines
+    value: ${{ steps.sync.outputs.collect_packages }}
+  collect-packages-space:
+    description: Merged and deduplicated packages (target + extra) separated by spaces
+    value: ${{ steps.sync.outputs.collect_packages_space }}
 
 runs:
   using: composite
@@ -37,6 +47,7 @@ runs:
       env:
         INPUT_REPO_URLS: ${{ inputs.repo-urls }}
         INPUT_TARGET_PACKAGES: ${{ inputs.target-packages }}
+        INPUT_EXTRA_PACKAGES: ${{ inputs.extra-packages }}
         INPUT_TARGET_REF: ${{ inputs.target-ref }}
         STAGING_DIR: ${{ inputs.staging-dir }}
         SDK_PKG_DIR: ${{ inputs.sdk-pkg-dir }}
@@ -51,11 +62,28 @@ runs:
         }
 
         CLEAN_TARGETS=$(clean_list_input "$INPUT_TARGET_PACKAGES")
+        CLEAN_EXTRA=$(clean_list_input "$INPUT_EXTRA_PACKAGES")
         CLEAN_URLS=$(clean_list_input "$INPUT_REPO_URLS")
+        # 主目标包去重列表（用于仓库包筛选拷贝）
         WANT_DEDUP=$(printf '%s\n' "$CLEAN_TARGETS" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
         WANT_SPACE=$(printf '%s\n' "$WANT_DEDUP" | paste -sd ' ' -)
 
+        # 合并主目标包与额外依赖包；当 CLEAN_EXTRA 为空时安全退化为仅包含 WANT_DEDUP
+        MERGED_DEDUP=$(
+          {
+            printf '%s\n' "$WANT_DEDUP"
+            if [ -n "$CLEAN_EXTRA" ]; then
+              printf '%s\n' "$CLEAN_EXTRA" | tr ' ' '\n'
+            fi
+          } | awk 'NF && !seen[$0]++'
+        )
+        
         {
+          echo "collect_packages<<EOF"
+          printf '%s\n' "$MERGED_DEDUP"
+          echo "EOF"
+          echo "collect_packages_space=${MERGED_SPACE}"
+          
           echo "target_packages<<EOF"
           printf '%s\n' "$WANT_DEDUP"
           echo "EOF"
