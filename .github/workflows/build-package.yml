@@ -28,9 +28,8 @@ on:
 env:
   TZ: Asia/Shanghai
   SDK_PATH: 'releases/25.12.6/targets/mediatek/filogic/openwrt-sdk-25.12.6-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst'
-  CONFIG_TARGET_mediatek: y
-  CONFIG_TARGET_mediatek_filogic: y
-  CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-ax6000: y
+  CACHE_MIXKEY: 'aarch64_cortex-a53-25.12.6-gcc-14.3.0_musl'
+  SKIP_CACHE_SAVE: false
 
 jobs:
   build:
@@ -92,7 +91,7 @@ jobs:
             sleep 3
           done
 
-          sudo mkdir -p -m 777 sdk 
+          sudo mkdir -p -m 777 sdk
           tar -xf sdk.tar.zst -C sdk --strip-components=1
           rm -f sdk.tar.zst
           df -hT
@@ -178,15 +177,49 @@ jobs:
           
           make defconfig
 
-      - name: Cache
-        uses: actions/cache@v4
+      - name: Cache OpenWrt Build
+        id: cachewrt
+        uses: stupidloud/cachewrtbuild@main
         with:
-          path: |
-            sdk/dl
-            sdk/.ccache
-          key: sdkcache-${{ github.run_id }}
-          restore-keys: |
-            sdkcache-
+          ccache: true
+          toolchain: false
+          skip: false
+          prefix: sdk
+          mixkey: ${{ env.CACHE_MIXKEY }}
+          skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
+      
+      
+      - name: Configure ccache
+        run: |
+          cd sdk  
+          if command -v ccache >/dev/null 2>&1; then
+            mkdir -p .ccache
+            cat > .ccache/ccache.conf << 'EOF'
+          max_size = 1.5G
+          compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
+          hash_dir = false
+          sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
+          EOF
+            CCACHE_DIR="$PWD/.ccache" ccache -z
+            CCACHE_DIR="$PWD/.ccache" ccache -s
+          fi
+      
+      
+      - name: Inspect directories after cache restore
+        run: |
+          echo "=== After cache restore (sdk & home) ==="
+          ls -la sdk
+          for d in sdk/.ccache sdk/dl sdk/staging_dir sdk/build_dir ~/.ccache; do
+            if [ -e "$d" ]; then
+              echo "--- $d ---"
+              du -sh "$d" 2>/dev/null || true
+              ls -la "$d" 2>/dev/null | head -n 20 || true
+            else
+              echo "--- $d: [not present] ---"
+            fi
+          done
+      
+      
       - name: Compile selected packages with detailed error capture
         working-directory: ./sdk
         env:
@@ -213,8 +246,29 @@ jobs:
             compile_pkg "$target"
           done <<< "$NORMALIZED_PKGS"
 
+          if command -v ccache >/dev/null 2>&1 && [ -d .ccache ]; then
+            echo "=== ccache statistics ==="
+            CCACHE_DIR="$PWD/.ccache" ccache -s || true
+            ccache_misses=$(CCACHE_DIR="$PWD/.ccache" ccache --print-stats 2>/dev/null | awk '$1 == "cache_miss" { print $2 }')
+            if [ "${ccache_misses:-1}" = "0" ]; then
+              echo "No new ccache misses recorded; skipping redundant cache save."
+              echo "SKIP_CACHE_SAVE=true" >> $GITHUB_ENV
+            fi
+          fi
+
       - name: Check space usage
-        run: df -hT
+        run: |
+          df -hT
+          echo "=== After compile (sdk build/staging/bin & workspace) ==="
+          for d in sdk/build_dir sdk/staging_dir sdk/bin; do
+            if [ -e "$d" ]; then
+              echo "--- $d ---"
+              du -sh "$d" 2>/dev/null || true
+              find "$d" -maxdepth 3 -not -path '*/.*' 2>/dev/null | head -n 40 || true
+            else
+              echo "--- $d: [not present] ---"
+            fi
+          done
 
       - name: Collect only requested APK/IPK packages without deleting sdk/bin
         env:
