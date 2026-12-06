@@ -99,6 +99,16 @@ jobs:
           tar -xf sdk.tar.zst -C sdk --strip-components=1
           rm -f sdk.tar.zst
           df -hT
+          ls -la sdk
+          for d in sdk/.ccache sdk/dl sdk/staging_dir sdk/build_dir ~/.ccache; do
+            if [ -e "$d" ]; then
+              echo "--- $d ---"
+              du -sh "$d" 2>/dev/null || true
+              ls -la "$d" 2>/dev/null | head -n 20 || true
+            else
+              echo "--- $d: [not present] ---"
+            fi
+          done
 
       - id: sync_pkgs
         name: Clone plugin repos and copy needed packages
