@@ -260,7 +260,8 @@ jobs:
         run: |
           df -hT
           echo "=== After compile (sdk build/staging/bin & workspace) ==="
-          for d in sdk/build_dir sdk/staging_dir sdk/bin; do
+          ls -la sdk
+          for d in sdk/.ccache sdk/dl sdk/build_dir sdk/staging_dir sdk/bin; do
             if [ -e "$d" ]; then
               echo "--- $d ---"
               du -sh "$d" 2>/dev/null || true
