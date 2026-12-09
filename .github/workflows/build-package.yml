@@ -318,7 +318,7 @@ jobs:
               echo "$want"
               [ -z "$want" ] && continue
               case "$fname" in
-                "${want}*.apk"|"${want}*.ipk")
+                "${want}"*.apk|"${want}"*.ipk)
                   echo "Selected artifact: $pkg_file -> output_pkgs/$fname"
                   cp -f "$pkg_file" "output_pkgs/$fname"
                   pkg_found["$want"]=1
