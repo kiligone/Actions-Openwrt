@@ -328,8 +328,10 @@ jobs:
             fi
           done
 
+          echo "=== Candidate APK/IPK files in sdk/bin ==="
+          find sdk/bin -type f \( -name "*.apk" -o -name "*.ipk" \) | sort || true
           echo "=== Files in output_pkgs ==="
-          ls -lh output_pkgs/
+          ls -la output_pkgs/
 
       - name: Upload selected package artifacts
         uses: actions/upload-artifact@v4
