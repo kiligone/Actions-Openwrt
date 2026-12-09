@@ -296,6 +296,7 @@ jobs:
           mkdir -p output_pkgs
 
           WANT_LIST=$(printf '%s\n' "${NORMALIZED_PKGS:-}" | tr -d '\r' | awk 'NF && !seen[$0]++')
+          echo "$WANT_LIST"
 
           if [ -z "$WANT_LIST" ]; then
             echo "::warning::没有指定任何需要收集的包名（collect-packages 为空）。"
@@ -304,13 +305,17 @@ jobs:
 
           declare -A pkg_found
           while IFS= read -r want; do
+            echo "$want"
             [ -z "$want" ] && continue
             pkg_found["$want"]=0
           done <<< "$WANT_LIST"
 
           while IFS= read -r -d '' pkg_file; do
+            echo "$pkg_file"
             fname=$(basename "$pkg_file")
+            echo "$fname"
             while IFS= read -r want; do
+              echo "$want"
               [ -z "$want" ] && continue
               case "$fname" in
                 "${want}*.apk"|"${want}*.ipk")
